@@ -252,6 +252,7 @@ pub trait WindowExtMacOS {
     ) -> Option<u64>;
 
     fn set_ime_document(&self, doc: Option<MacosImeDocument>);
+    fn set_focused_text_undo(&self, state: Option<(bool, bool)>);
     fn take_ime_clauses(&self, preedit: &str) -> Vec<(Range<usize>, bool)>;
     fn take_ime_replacement(&self) -> Option<Range<usize>>;
     fn take_direct_commit(&self) -> Option<String>;
@@ -352,6 +353,10 @@ impl WindowExtMacOS for Window {
 
     fn set_ime_document(&self, doc: Option<MacosImeDocument>) {
         on_macos!(self.inner.set_ime_document(doc), else { let _ = doc; })
+    }
+
+    fn set_focused_text_undo(&self, state: Option<(bool, bool)>) {
+        on_macos!(self.inner.set_focused_text_undo(state), else { let _ = state; })
     }
 
     fn take_ime_clauses(&self, preedit: &str) -> Vec<(Range<usize>, bool)> {
@@ -546,6 +551,19 @@ pub fn set_standard_menu_action_handler(
 ) {
     #[cfg(feature = "macos")]
     crate::macos::hooks::set_standard_menu_action_handler(handler);
+    #[cfg(not(feature = "macos"))]
+    let _ = handler;
+}
+
+/// Registers the `validateMenuItem:` callback for standard Edit/Window menu items on `RuneView`.
+#[cfg(target_os = "macos")]
+pub fn set_standard_menu_validator(
+    handler: Option<
+        fn(&rune_objc::app_kit::NSView, &rune_objc::app_kit::NSMenuItem, Option<(bool, bool)>) -> bool,
+    >,
+) {
+    #[cfg(feature = "macos")]
+    crate::macos::hooks::set_standard_menu_validator(handler);
     #[cfg(not(feature = "macos"))]
     let _ = handler;
 }

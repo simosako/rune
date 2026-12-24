@@ -528,6 +528,18 @@ impl RuntimeCore {
             .and_then(|i| i.edit.preedit())
     }
 
+    /// Returns `Some((can_undo, can_redo))` when an editable text field currently has keyboard
+    /// focus, or `None` when no editable text field is focused. Secure fields report
+    /// `Some((false, false))` so host Undo/Redo menus do not fall through to non-text actions.
+    #[doc(hidden)] pub fn focused_text_undo_state(&self) -> Option<(bool, bool)> {
+        let input = self.editable_focused_input()?;
+        if self.focused_ime_is_secure() || input.edit.is_secure() || input.secure {
+            return Some((false, false));
+        }
+        let (undo_len, redo_len) = input.edit.history_len();
+        Some((undo_len > 0 || input.edit.preedit().is_some(), redo_len > 0))
+    }
+
     /// Whether the focused editor requires secure native keyboard input.
     pub fn has_secure_focus(&self) -> bool {
         self.focused_input().is_some_and(|i| i.edit.is_secure())

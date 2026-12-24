@@ -10,7 +10,8 @@ use super::default_macos;
 use super::standard::{self, KeyDown, Standard};
 use crate::runtime::Unhandled;
 use rune_objc::app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowButton,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenuItem, NSView, NSWindow,
+    NSWindowButton,
 };
 use rune_objc::foundation::{NSProcessInfo, NSThread};
 use rune_objc::{
@@ -53,6 +54,7 @@ thread_local! {
     default_macos::add_standard_objc(&app);
     SETTLES.with(|s| s.set(crate::platform::macos::launching()));
     winit::platform::macos::set_standard_menu_action_handler(Some(handle_standard_action));
+    winit::platform::macos::set_standard_menu_validator(Some(validate_standard_menu_item));
 }
 
 /// Each turn of the event loop. The standard items made while AppKit still launched the app
@@ -140,6 +142,38 @@ impl Drop for UnhandledGuard {
 
 /// No-op: `RuneView` declares the standard responder selectors natively.
 #[doc(hidden)] pub fn adopt() {}
+
+fn item_action(item: &NSMenuItem) -> Option<Sel> {
+    // SAFETY: `item` is a live `NSMenuItem` on the main thread; `-action` returns a nullable `SEL`.
+    unsafe { msg_send![item, action] }
+}
+
+fn validate_standard_menu_item(
+    _view: &NSView,
+    item: &NSMenuItem,
+    focused_text_undo: Option<(bool, bool)>,
+) -> bool {
+    let Some(action) = item_action(item) else { return true };
+    let Some(action_name) = action.name().to_str().ok() else { return true };
+    let Some(standard) = standard::by_action(action_name) else { return true };
+    if !matches!(standard.role, standard::Role::Undo | standard::Role::Redo) {
+        return true;
+    }
+    let app_state = crate::app::menu::standard_undo_state();
+    let default_label = crate::labels::label(standard.label());
+    let decision = standard::resolve_undo_menu_item(
+        standard.role,
+        focused_text_undo,
+        app_state.as_ref(),
+        &default_label,
+    );
+    if item.tag() == default_macos::STANDARD
+        && let Some(title) = decision.title
+    {
+        item.set_title(&NSString::from_str(&title));
+    }
+    decision.enabled
+}
 
 fn handle_standard_action(view: &NSView, selector: Sel) {
     let Some(item) = selector.name().to_str().ok().and_then(standard::by_action) else { return };

@@ -270,7 +270,7 @@ fn identifier(top: &NSMenuItem) -> Option<String> {
 }
 
 /// Tags the items `add_standard` makes.
-const STANDARD: isize = 0x5255_4e45;
+pub(super) const STANDARD: isize = 0x5255_4e45;
 /// Tags the app menu items `add_app_items` makes.
 const APP_ITEM: isize = 0x5255_4e46;
 /// Tags the Edit menu's system items `system_edit_items` makes.

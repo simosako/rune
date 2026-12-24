@@ -639,6 +639,7 @@ fn windows_active_layout_uses_ime() -> bool {
         if window.option_as_alt() != want {
             window.set_option_as_alt(want);
         }
+        window.set_focused_text_undo(if focused { rt.focused_text_undo_state() } else { None });
     }
     #[cfg(not(target_os = "windows"))]
     crate::platform::ime::sync(window, if ime_allowed { rt.ime_text() } else { None });

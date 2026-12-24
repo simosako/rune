@@ -190,6 +190,62 @@ impl Standard {
     tops == 1 && app_menu.first() == Some(&Some("orderFrontStandardAboutPanel:")) && app_menu.last() == Some(&Some("terminate:"))
 }
 
+/// Resolved macOS `validateMenuItem:` decision for a standard `Edit -> Undo` / `Edit -> Redo` item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[doc(hidden)] pub struct UndoMenuDecision {
+    pub enabled: bool,
+    /// When `Some`, updates the standard `NSMenuItem`'s title before returning `enabled`.
+    pub title: Option<String>,
+}
+
+/// Resolves whether a standard `Edit -> Undo` or `Edit -> Redo` menu item should be enabled and
+/// what title it should display.
+///
+/// Precedence:
+/// 1. When an editable text field has keyboard focus (`focused_text_undo == Some((can_undo, can_redo))`),
+///    text edit history controls enablement and the item title resets to `default_label` so stale
+///    app-level titles (like `"Undo Move \"foo\""`) never leak into text editing.
+/// 2. Otherwise, if the app supplied a [`crate::app::menu::StandardUndoState`], that override
+///    controls enablement and optional custom title (disabled items always reset to `default_label`).
+/// 3. When neither applies, Rune preserves legacy behavior (`enabled = true`, title untouched).
+#[doc(hidden)] pub fn resolve_undo_menu_item(
+    role: Role,
+    focused_text_undo: Option<(bool, bool)>,
+    app_state: Option<&crate::app::menu::StandardUndoState>,
+    default_label: &str,
+) -> UndoMenuDecision {
+    if let Some((can_undo, can_redo)) = focused_text_undo {
+        let enabled = match role {
+            Role::Undo => can_undo,
+            Role::Redo => can_redo,
+            _ => true,
+        };
+        return UndoMenuDecision {
+            enabled,
+            title: Some(default_label.to_owned()),
+        };
+    }
+
+    if let Some(state) = app_state {
+        let item = match role {
+            Role::Undo => &state.undo,
+            Role::Redo => &state.redo,
+            _ => return UndoMenuDecision { enabled: true, title: None },
+        };
+        let title = if item.enabled {
+            item.title.as_deref().unwrap_or(default_label)
+        } else {
+            default_label
+        };
+        return UndoMenuDecision {
+            enabled: item.enabled,
+            title: Some(title.to_owned()),
+        };
+    }
+
+    UndoMenuDecision { enabled: true, title: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +382,80 @@ mod tests {
         assert_eq!(resolve_yields(&[builtin_quit(Some(cmd_q.clone())), custom(false, shift_cmd_q), custom(false, opt_cmd_q)]), ["q", "q", "q"]);
         // Removing the custom ⌘Q item restores ⌘Q to built-in Quit even if its current key was cleared.
         assert_eq!(resolve_yields(&[builtin_quit(None), std_close]), ["q", "w"]);
+    }
+
+    #[test]
+    fn resolve_undo_menu_item_prefers_focused_text_then_app_override() {
+        use crate::app::menu::{StandardUndoItem, StandardUndoState};
+
+        // 1. Default legacy behavior when neither text focus nor app override is set.
+        assert_eq!(
+            resolve_undo_menu_item(Role::Undo, None, None, "Undo"),
+            UndoMenuDecision { enabled: true, title: None }
+        );
+        assert_eq!(
+            resolve_undo_menu_item(Role::Redo, None, None, "Redo"),
+            UndoMenuDecision { enabled: true, title: None }
+        );
+
+        // 2. App-level override disables empty stacks with default label and shows Finder-style
+        //    titles when enabled.
+        let app_state = StandardUndoState {
+            undo: StandardUndoItem::enabled_with_title("Undo Move \"notes.md\""),
+            redo: StandardUndoItem::disabled(),
+        };
+        assert_eq!(
+            resolve_undo_menu_item(Role::Undo, None, Some(&app_state), "Undo"),
+            UndoMenuDecision {
+                enabled: true,
+                title: Some("Undo Move \"notes.md\"".to_owned()),
+            }
+        );
+        assert_eq!(
+            resolve_undo_menu_item(Role::Redo, None, Some(&app_state), "Redo"),
+            UndoMenuDecision {
+                enabled: false,
+                title: Some("Redo".to_owned()),
+            }
+        );
+
+        // 3. Disabled item with a leftover title still resets to the clean default label.
+        let disabled_with_title = StandardUndoState {
+            undo: StandardUndoItem {
+                enabled: false,
+                title: Some("Stale Title".to_owned()),
+            },
+            redo: StandardUndoItem::enabled(),
+        };
+        assert_eq!(
+            resolve_undo_menu_item(Role::Undo, None, Some(&disabled_with_title), "Undo"),
+            UndoMenuDecision {
+                enabled: false,
+                title: Some("Undo".to_owned()),
+            }
+        );
+        assert_eq!(
+            resolve_undo_menu_item(Role::Redo, None, Some(&disabled_with_title), "Redo"),
+            UndoMenuDecision {
+                enabled: true,
+                title: Some("Redo".to_owned()),
+            }
+        );
+
+        // 4. Focused text field overrides app-level state and resets titles to default labels.
+        assert_eq!(
+            resolve_undo_menu_item(Role::Undo, Some((false, true)), Some(&app_state), "Undo"),
+            UndoMenuDecision {
+                enabled: false,
+                title: Some("Undo".to_owned()),
+            }
+        );
+        assert_eq!(
+            resolve_undo_menu_item(Role::Redo, Some((false, true)), Some(&app_state), "Redo"),
+            UndoMenuDecision {
+                enabled: true,
+                title: Some("Redo".to_owned()),
+            }
+        );
     }
 }

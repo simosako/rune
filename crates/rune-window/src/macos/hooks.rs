@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use rune_objc::app_kit::{
-    NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSMenu, NSView, NSWindow,
+    NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSView, NSWindow,
 };
 use rune_objc::foundation::NSArray;
 use rune_objc::{AnyObject, Block, NSPoint, NSString, Retained, Sel, msg_send, sel};
@@ -44,9 +44,11 @@ pub(crate) type ShouldTerminateHandler = fn() -> usize;
 pub(crate) type ContinueUserActivityHandler = fn(&AnyObject) -> bool;
 pub(crate) type RemoteNotificationHandler = fn(Option<&AnyObject>);
 pub(crate) type StandardMenuActionHandler = fn(&NSView, Sel);
+pub(crate) type StandardMenuValidator = fn(&NSView, &NSMenuItem, Option<(bool, bool)>) -> bool;
 
 thread_local! {
     static STANDARD_MENU_HANDLER: Cell<Option<StandardMenuActionHandler>> = const { Cell::new(None) };
+    static STANDARD_MENU_VALIDATOR: Cell<Option<StandardMenuValidator>> = const { Cell::new(None) };
     static DOCK_MENU_PROVIDER: RefCell<Option<DockMenuProvider>> = const { RefCell::new(None) };
     static REOPEN_HANDLER: RefCell<Option<ReopenHandler>> = const { RefCell::new(None) };
     static SHOULD_TERMINATE_HANDLER: Cell<Option<ShouldTerminateHandler>> = const { Cell::new(None) };
@@ -99,6 +101,24 @@ pub(crate) fn has_standard_menu_handler() -> bool {
 pub(crate) fn invoke_standard_menu_handler(view: &NSView, selector: Sel) {
     if let Some(handler) = STANDARD_MENU_HANDLER.get() {
         handler(view, selector);
+    }
+}
+
+pub(crate) fn set_standard_menu_validator(handler: Option<StandardMenuValidator>) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    STANDARD_MENU_VALIDATOR.set(handler);
+}
+
+pub(crate) fn invoke_standard_menu_validator(
+    view: &NSView,
+    item: &NSMenuItem,
+    focused_text_undo: Option<(bool, bool)>,
+) -> bool {
+    match STANDARD_MENU_VALIDATOR.get() {
+        Some(validator) => validator(view, item, focused_text_undo),
+        None => true,
     }
 }
 

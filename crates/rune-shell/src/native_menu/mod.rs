@@ -74,6 +74,7 @@ use stubs::guard;
 #[doc(hidden)] pub use stubs::ios;
 
 pub use about_panel::AboutPanel;
+pub use crate::app::menu::{StandardUndoItem, StandardUndoState};
 pub use edit_actions::StandardEditAction;
 pub use erased::{ErasedMenu, ErasedMenuItem, ErasedMenuItemAction, MenuActionHandler};
 

@@ -459,6 +459,29 @@ fn standard_menu_selector_table_matches_eight_edit_and_window_actions() {
 
 #[test]
 #[allow(unsafe_code)]
+fn rune_view_registers_validate_menu_item_selector() {
+    use std::ffi::CStr;
+    use std::ptr;
+    use rune_objc::sel;
+    use super::ffi;
+    use super::objc::ENC_BOOL_OBJ;
+    use super::view::RuneView;
+
+    // SAFETY: `RuneView::class()` is a registered Objective-C class.
+    let method = unsafe {
+        ffi::class_getInstanceMethod(ptr::from_ref(RuneView::class()), sel!(validateMenuItem:))
+    };
+    assert!(!method.is_null(), "RuneView must register validateMenuItem:");
+    // SAFETY: `method` is a valid non-null `Method` handle.
+    let enc = unsafe { ffi::method_getTypeEncoding(method) };
+    assert!(!enc.is_null());
+    // SAFETY: `method_getTypeEncoding` returns a NUL-terminated C string.
+    let enc = unsafe { CStr::from_ptr(enc) };
+    assert_eq!(enc, ENC_BOOL_OBJ);
+}
+
+#[test]
+#[allow(unsafe_code)]
 fn continue_user_activity_selector_uses_typed_objc_block_encoding() {
     use std::ffi::CStr;
     use std::ptr;

@@ -359,6 +359,9 @@ impl<S: 'static> Runtime<S> {
         /// within it, or `None` when no composition is open or when the focused field is secure or
         /// inside an [`El::secure`](crate::El::secure) subtree.
         core pub fn focused_preedit(&self) -> Option<(&str, Option<(usize, usize)>)>;
+        /// Returns `Some((can_undo, can_redo))` while an editable text field has keyboard focus,
+        /// or `None` when no editable text field is focused.
+        core pub fn focused_text_undo_state(&self) -> Option<(bool, bool)>;
         core pub fn has_secure_focus(&self) -> bool;
         core pub fn has_focus(&self) -> bool;
         core_mut pub fn set_modifier_keys(&mut self, enabled: bool);

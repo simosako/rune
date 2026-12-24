@@ -633,7 +633,8 @@ pub use message_dialog::{MessageDialog, MessageResult};
 #[cfg(feature = "full-runtime")]
 pub use native_menu::{
     AboutPanel, ErasedMenu, ErasedMenuItem, ErasedMenuItemAction, MenuActionHandler, MenuError,
-    MenuItem, MenuItemAction, MenuLocation, StandardEditAction,
+    MenuItem, MenuItemAction, MenuLocation, StandardEditAction, StandardUndoItem,
+    StandardUndoState,
 };
 #[cfg(feature = "full-runtime")]
 pub use native_view::{

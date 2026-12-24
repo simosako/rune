@@ -3,7 +3,59 @@
 
 // Public menu types are re-exported at EOF so builder line numbers stay stable.
 
+use std::sync::Mutex;
+
 use super::{App, AppHandle, shell_hooks::MenuError};
+
+/// Validation state for a macOS standard `Edit -> Undo` or `Edit -> Redo` menu item when no
+/// editable text field currently has keyboard focus.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StandardUndoItem {
+    /// Whether the standard menu item is enabled (clickable).
+    pub enabled: bool,
+    /// Optional custom title (for example, `"Undo Move \"notes.md\""`) shown while enabled.
+    /// When `None` (or while disabled), Rune displays the standard `"Undo"` / `"Redo"` label.
+    pub title: Option<String>,
+}
+
+impl StandardUndoItem {
+    /// Disabled standard item using the default `"Undo"` / `"Redo"` label.
+    pub const fn disabled() -> Self {
+        Self { enabled: false, title: None }
+    }
+
+    /// Enabled standard item using the default `"Undo"` / `"Redo"` label.
+    pub const fn enabled() -> Self {
+        Self { enabled: true, title: None }
+    }
+
+    /// Enabled standard item with an explicit custom title (such as `"Undo Move \"foo\""`).
+    pub fn enabled_with_title(title: impl Into<String>) -> Self {
+        let title = title.into();
+        let trimmed = title.trim();
+        Self {
+            enabled: true,
+            title: (!trimmed.is_empty()).then_some(title),
+        }
+    }
+}
+
+/// App-level validation overrides for macOS standard `Edit -> Undo` and `Edit -> Redo` menu items
+/// when no editable text field has keyboard focus.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StandardUndoState {
+    /// Validation state for `Edit -> Undo`.
+    pub undo: StandardUndoItem,
+    /// Validation state for `Edit -> Redo`.
+    pub redo: StandardUndoItem,
+}
+
+static STANDARD_UNDO_STATE: Mutex<Option<StandardUndoState>> = Mutex::new(None);
+
+/// Reads the current process-wide app-level override for macOS standard Undo/Redo validation.
+#[doc(hidden)] pub fn standard_undo_state() -> Option<StandardUndoState> {
+    crate::sync::lock_unpoisoned(&STANDARD_UNDO_STATE).clone()
+}
 
 impl<S: 'static> App<S> {
     /// Add a custom native item at startup. Deferred failures (including Unsupported on
@@ -88,6 +140,20 @@ impl<S: 'static> AppHandle<S> {
     #[inline]
     pub fn take_menu_errors(&self) -> Vec<MenuError> {
         super::shell_hooks::menu_errors(&self.shared.menus)
+    }
+
+    /// Updates app-level validation state (enabled/disabled and optional custom title) for macOS
+    /// standard `Edit -> Undo` and `Edit -> Redo` menu items when no editable text field has
+    /// keyboard focus.
+    ///
+    /// Passing `None` restores Rune's default behavior (standard Undo/Redo always enabled with
+    /// default labels). While an editable text field has keyboard focus, Rune validates
+    /// `Edit -> Undo` / `Edit -> Redo` from that field's own edit history and restores default
+    /// `"Undo"` / `"Redo"` labels automatically.
+    ///
+    /// Safe to call from any thread; no-op on non-macOS platforms.
+    pub fn set_standard_undo_state(&self, state: Option<StandardUndoState>) {
+        *crate::sync::lock_unpoisoned(&STANDARD_UNDO_STATE) = state;
     }
 }
 

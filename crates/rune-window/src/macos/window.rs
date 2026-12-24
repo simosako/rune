@@ -452,6 +452,10 @@ impl MacOsWindow {
         self.on_main(move |d| d.view().set_ime_document(doc));
     }
 
+    pub(crate) fn set_focused_text_undo(&self, state: Option<(bool, bool)>) {
+        self.on_main(move |d| d.view().set_focused_text_undo(state));
+    }
+
     pub(crate) fn take_ime_clauses(&self, preedit: &str) -> Vec<(Range<usize>, bool)> {
         let preedit = preedit.to_owned();
         self.on_main(move |d| d.view().take_ime_clauses(&preedit))

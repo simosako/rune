@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use rune_objc::app_kit::{
-    NSApplication, NSCursor, NSEvent, NSEventPhase, NSEventType, NSTextInputContext,
+    NSApplication, NSCursor, NSEvent, NSEventPhase, NSEventType, NSMenuItem, NSTextInputContext,
     NSTrackingArea, NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification, NSWindow,
 };
 use rune_objc::foundation::{
@@ -34,7 +34,7 @@ use super::gestures::{
 };
 use super::hooks::{
     ActiveDirectKeyDown, KeyMetadataQueue, has_standard_menu_handler,
-    invoke_standard_menu_handler, is_standard_menu_selector,
+    invoke_standard_menu_handler, invoke_standard_menu_validator, is_standard_menu_selector,
 };
 use super::keyboard::{PhysicalModifiers, create_key_event};
 use super::objc::{
@@ -101,6 +101,7 @@ pub(crate) struct ViewState {
     accepts_first_mouse: bool,
     ns_window: Weak<RuneWindow>,
     pub(crate) option_as_alt: Cell<OptionAsAlt>,
+    pub(crate) focused_text_undo: Cell<Option<(bool, bool)>>,
 }
 
 impl fmt::Debug for ViewState {
@@ -159,6 +160,23 @@ unsafe extern "C-unwind" fn imp_menu_action(this: *mut AnyObject, cmd: Sel, _s: 
     // SAFETY: Valid `RuneView` receiver on the main thread; `cmd` is the dispatched selector.
     let v = unsafe { view_ref(this) };
     if let Some(v) = v { invoke_standard_menu_handler(v, cmd); }
+}
+
+unsafe extern "C-unwind" fn imp_validate_menu_item(
+    this: *mut AnyObject,
+    _cmd: Sel,
+    item: *mut AnyObject,
+) -> BOOL {
+    // SAFETY: Valid `RuneView` receiver and `NSMenuItem` argument on the main thread.
+    let (v, item) = unsafe { (view_ref(this), item.cast::<NSMenuItem>().as_ref()) };
+    match (v, item) {
+        (Some(v), Some(item)) => objc_bool(invoke_standard_menu_validator(
+            v,
+            item,
+            v.ivars().focused_text_undo.get(),
+        )),
+        _ => YES,
+    }
 }
 
 unsafe extern "C-unwind" fn imp_drag_entered(this: *mut AnyObject, _cmd: Sel, info: *const AnyObject) -> NSUInteger {
@@ -580,6 +598,13 @@ impl RuneView {
                     ] {
                         add_m!(b, s, imp_menu_action, FnVObj, ENC_VOID_1);
                     }
+                    add_m!(
+                        b,
+                        sel!(validateMenuItem:),
+                        imp_validate_menu_item,
+                        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> BOOL,
+                        ENC_BOOL_OBJ
+                    );
                     add_m!(b, sel!(draggingEntered:), imp_drag_entered, FnDrag, ENC_USIZE_OBJ);
                     add_m!(b, sel!(draggingUpdated:), imp_drag_updated, FnDrag, ENC_USIZE_OBJ);
                     add_m!(b, sel!(draggingExited:), imp_drag_exited, unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *const AnyObject), ENC_VOID_1);
@@ -700,6 +725,7 @@ impl RuneView {
             accepts_first_mouse,
             ns_window: Weak::new(window),
             option_as_alt: Cell::new(option_as_alt),
+            focused_text_undo: Cell::new(None),
         };
         // SAFETY: `alloc` + writing `_rune_ivars` + designated `-[NSView init]` returns a `+1`
         // `RuneView` (or releases `raw` on failure, firing `imp_dealloc`).
@@ -942,5 +968,9 @@ impl RuneView {
 
     pub(crate) fn mouse_motion_if_changed(&self, event: &NSEvent) {
         self.mouse_motion_inner(event, true);
+    }
+
+    pub(crate) fn set_focused_text_undo(&self, state: Option<(bool, bool)>) {
+        self.view_state().focused_text_undo.set(state);
     }
 }
