@@ -318,7 +318,7 @@ fn url_stems() {
 }
 
 #[test]
-fn the_operation_follows_the_source() {
+fn the_text_operation_follows_the_source() {
     assert_eq!(operation(1 | 2 | 16), 1);
     assert_eq!(operation(4), 4);
     assert_eq!(operation(0), 0);
@@ -563,4 +563,142 @@ fn already_deleted_ephemeral_file_falls_back_to_pasteboard_image_bytes() {
     let (item1, Item::File(path1)) = &raw[1] else { panic!("expected Item::File for item 1") };
     // SAFETY: `item1` is a live `NSPasteboardItem` returned from `items(&pb)`.
     assert!(unsafe { stage_file_item(item1, path1) }.is_none());
+}
+
+#[test]
+fn source_masks_map_to_allowed_operations() {
+    use crate::DragOperations as Ops;
+    // Finder offers every operation.
+    assert_eq!(allowed_operations(NS_COPY | NS_LINK | NS_GENERIC | NS_MOVE, false), Ops::COPY | Ops::MOVE | Ops::LINK);
+    // ⌥ leaves Copy, ⌃ leaves Link, ⌘ leaves Generic (the destination chooses Copy or Move).
+    assert_eq!(allowed_operations(NS_COPY, false), Ops::COPY);
+    assert_eq!(allowed_operations(NS_LINK, false), Ops::LINK);
+    assert_eq!(allowed_operations(NS_GENERIC, false), Ops::COPY | Ops::MOVE);
+    assert_eq!(allowed_operations(NS_MOVE, false), Ops::MOVE);
+    assert_eq!(allowed_operations(0, false), Ops::NONE);
+    // Staged promises, images, and ephemeral files are clamped to Copy.
+    assert_eq!(allowed_operations(NS_COPY | NS_LINK | NS_GENERIC | NS_MOVE, true), Ops::COPY);
+    assert_eq!(allowed_operations(NS_GENERIC, true), Ops::COPY);
+    assert_eq!(allowed_operations(NS_MOVE | NS_LINK, true), Ops::NONE);
+}
+
+#[test]
+fn modifier_flags_map_to_mods() {
+    assert_eq!(mods_from_flags(0), crate::Mods::default());
+    let option = mods_from_flags(1 << 19);
+    assert!(option.alt && !option.cmd && !option.shift && !option.ctrl);
+    let command = mods_from_flags(1 << 20);
+    assert!(command.cmd && command.logo && !command.alt);
+    let all = mods_from_flags((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) | 0x100);
+    assert!(all.shift && all.ctrl && all.alt && all.cmd && all.logo);
+}
+
+#[test]
+fn feedback_picks_the_answered_drag_operation() {
+    use crate::{DragOperation as Op, DragOperations as Ops, DropFeedback};
+    let all = Ops::COPY | Ops::MOVE | Ops::LINK;
+    // Before the first runtime feedback the drag stays alive as Copy, else Move.
+    assert_eq!(chosen_operation(all, None), Some(Op::Copy));
+    assert_eq!(chosen_operation(Ops::MOVE, None), Some(Op::Move));
+    assert_eq!(chosen_operation(Ops::LINK, None), None);
+    // Feedback wins once it arrives.
+    assert_eq!(chosen_operation(all, Some(&DropFeedback::move_files())), Some(Op::Move));
+    assert_eq!(chosen_operation(all, Some(&DropFeedback::copy())), Some(Op::Copy));
+    assert_eq!(chosen_operation(all, Some(&DropFeedback::link())), Some(Op::Link));
+    assert_eq!(chosen_operation(all, Some(&DropFeedback::none())), None);
+    // Operations the source (or ephemeral clamping) excludes are refused.
+    assert_eq!(chosen_operation(Ops::COPY, Some(&DropFeedback::move_files())), None);
+    // `Ask` resolves among the accepted operations the source allows.
+    let ask = DropFeedback::ask().accepts(Ops::MOVE | Ops::COPY | Ops::ASK);
+    assert_eq!(chosen_operation(Ops::MOVE, Some(&ask)), Some(Op::Move));
+}
+
+#[test]
+fn drag_operations_map_to_ns_drag_operations() {
+    use crate::DragOperation as Op;
+    let finder = NS_COPY | NS_LINK | NS_GENERIC | NS_MOVE;
+    assert_eq!(ns_operation(finder, Some(Op::Move)), NS_MOVE);
+    assert_eq!(ns_operation(finder, Some(Op::Copy)), NS_COPY);
+    assert_eq!(ns_operation(finder, Some(Op::Link)), NS_LINK);
+    assert_eq!(ns_operation(finder, None), 0);
+    assert_eq!(ns_operation(finder, Some(Op::Ask)), 0);
+    // ⌘ leaves only Generic: both Move and Copy answer Generic.
+    assert_eq!(ns_operation(NS_GENERIC, Some(Op::Move)), NS_GENERIC);
+    assert_eq!(ns_operation(NS_GENERIC, Some(Op::Copy)), NS_GENERIC);
+    assert_eq!(ns_operation(NS_GENERIC, Some(Op::Link)), 0);
+    assert_eq!(ns_operation(NS_COPY, Some(Op::Move)), 0);
+}
+
+#[test]
+fn ephemeral_drags_never_answer_move() {
+    use crate::DropFeedback;
+    let finder = NS_COPY | NS_LINK | NS_GENERIC | NS_MOVE;
+    assert!(is_ephemeral_item(&Item::Promise(Some("png".into()))));
+    assert!(is_ephemeral_item(&Item::Image("public.png", "png")));
+    assert!(is_ephemeral_item(&Item::File("/var/folders/ab/cd/T/TemporaryItems/NSIRD_screencaptureui_1/Shot.png".into())));
+    assert!(!is_ephemeral_item(&Item::File("/Users/alice/Desktop/photo.png".into())));
+    let allowed = allowed_operations(finder, true);
+    assert_eq!(ns_operation(finder, chosen_operation(allowed, None)), NS_COPY);
+    assert_eq!(ns_operation(finder, chosen_operation(allowed, Some(&DropFeedback::copy()))), NS_COPY);
+    assert_eq!(ns_operation(finder, chosen_operation(allowed, Some(&DropFeedback::move_files()))), 0);
+}
+
+#[test]
+fn staged_drops_deliver_as_copy() {
+    let step = copy_drop_step(FileStep::Drop(vec!["/tmp/rune-drops/1/Image.png".into()], Some((4.0, 5.0))));
+    assert_eq!(step, FileStep::DropWith {
+        paths: vec!["/tmp/rune-drops/1/Image.png".into()],
+        at: (4.0, 5.0),
+        mods: crate::Mods::default(),
+        allowed: crate::DragOperations::COPY,
+        operation: Some(crate::DragOperation::Copy),
+    });
+    assert_eq!(copy_drop_step(FileStep::Leave), FileStep::Leave);
+}
+
+#[test]
+fn rich_moves_coalesce_and_file_feedback_tracks_the_drag() {
+    use crate::{DragOperations as Ops, DropFeedback};
+    let key = 0xd0d2;
+    let _guard = register(key);
+    let all = Ops::COPY | Ops::MOVE | Ops::LINK;
+    let alt = crate::Mods { alt: true, ..crate::Mods::default() };
+    push(key, FileStep::EnterWith { paths: vec!["/a".into()], at: (1.0, 1.0), mods: crate::Mods::default(), allowed: all, operation: None });
+    assert_eq!(file_feedback(key), (None, false));
+    set_feedback_key(key, &DropFeedback::move_files());
+    assert_eq!(file_feedback(key).0, Some(DropFeedback::move_files()));
+    push(key, FileStep::MoveWith { at: (2.0, 2.0), mods: crate::Mods::default(), allowed: all, operation: None });
+    push(key, FileStep::Move((2.5, 2.5)));
+    push(key, FileStep::MoveWith { at: (3.0, 3.0), mods: alt, allowed: all, operation: None });
+    // Moves keep the drag's feedback until the next frame replaces it.
+    assert_eq!(file_feedback(key).0, Some(DropFeedback::move_files()));
+    set_feedback_key(key, &DropFeedback::copy());
+    assert_eq!(file_feedback(key).0, Some(DropFeedback::copy()));
+    push(key, FileStep::DropWith { paths: vec!["/a".into()], at: (3.0, 3.0), mods: alt, allowed: all, operation: Some(crate::DragOperation::Copy) });
+    assert!(!over(key));
+    assert_eq!(file_feedback(key), (None, false));
+    assert_eq!(last_op(key), 0);
+    // Feedback arriving after the drag ended is ignored.
+    set_feedback_key(key, &DropFeedback::move_files());
+    assert_eq!(file_feedback(key).0, None);
+    assert_eq!(take_key(key), [
+        FileStep::EnterWith { paths: vec!["/a".into()], at: (1.0, 1.0), mods: crate::Mods::default(), allowed: all, operation: None },
+        FileStep::MoveWith { at: (3.0, 3.0), mods: alt, allowed: all, operation: None },
+        FileStep::DropWith { paths: vec!["/a".into()], at: (3.0, 3.0), mods: alt, allowed: all, operation: Some(crate::DragOperation::Copy) },
+    ]);
+}
+
+#[test]
+fn plain_text_feedback_still_tracks_acceptance() {
+    use crate::DropFeedback;
+    let key = 0xd0d3;
+    let _guard = register(key);
+    push(key, FileStep::EnterTextWith { at: (1.0, 1.0), mods: crate::Mods::default(), allowed: crate::DragOperations::COPY, operation: None });
+    set_feedback_key(key, &DropFeedback::none());
+    assert_eq!(drag_state(key), (true, true, Some(false)));
+    assert_eq!(file_feedback(key).0, None);
+    set_feedback_key(key, &DropFeedback::copy());
+    assert_eq!(drag_state(key), (true, true, Some(true)));
+    push(key, FileStep::Leave);
+    assert_eq!(drag_state(key), (false, false, None));
 }
