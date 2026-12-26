@@ -666,3 +666,41 @@ fn abort_full_commit_and_restore_and_clear_prev_boxes_restore_geometry() {
     assert!(st.box_layout(root).bit_eq(&b_root));
     assert!(!st.has_any_box_written());
 }
+
+#[test]
+fn restore_released_slots_preserves_sparse_slot_indices_exiting_and_retires_unvisited() {
+    let mut st = LayoutStore::with_capacity(0);
+    st.restore_released_slots(6, [(0, 10, false), (3, 20, false), (5, 30, true)]);
+
+    assert_eq!(st.slot_len(), 6);
+    assert_eq!(st.live_count(), 2);
+    assert_eq!(st.exiting_count(), 1);
+    assert_eq!(st.slot_of_key(10), Some(SlotId(0)));
+    assert_eq!(st.slot_of_key(20), Some(SlotId(3)));
+    assert_eq!(st.slot_of_key(30), Some(SlotId(5)));
+
+    // Next full commit preserves existing slot indices (SlotId(3) for key 20), recycles free
+    // holes (SlotId(1) for new key 40), retires unvisited key 10 (SlotId(0)), and keeps exiting
+    // key 30 (SlotId(5)) resident.
+    st.begin_commit();
+    assert_eq!(st.alloc_slot_for_key(20), SlotId(3));
+    let m20 = st.begin_children();
+    let (s20, _) = st.sync_node(20, 3, fixed_leaf(20.0, 10.0), None, false, m20, false);
+    assert_eq!(s20, SlotId(3));
+
+    assert_eq!(st.alloc_slot_for_key(40), SlotId(1));
+    let m40 = st.begin_children();
+    let (s40, _) = st.sync_node(40, 1, fixed_leaf(12.0, 8.0), None, false, m40, false);
+    assert_eq!(s40, SlotId(1));
+
+    st.stage_unvisited_retire();
+    assert_eq!(st.staged_retire_slots(), &[SlotId(0)]);
+    st.commit_staged_retire();
+
+    assert_eq!(st.slot_of_key(10), None);
+    assert_eq!(st.slot_of_key(20), Some(SlotId(3)));
+    assert_eq!(st.slot_of_key(40), Some(SlotId(1)));
+    assert_eq!(st.slot_of_key(30), Some(SlotId(5)));
+    assert_eq!(st.live_count(), 2);
+    assert_eq!(st.exiting_count(), 1);
+}

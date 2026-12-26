@@ -308,7 +308,16 @@ impl Measurement<'_> {
     #[inline]
     pub(super) fn take_or_alloc_layout(&mut self) -> LayoutEngine {
         if self.committing {
-            return std::mem::replace(self.layout, LayoutEngine::with_capacity(0));
+            let mut taffy = std::mem::replace(self.layout, LayoutEngine::with_capacity(0));
+            if taffy.slot_len() == 0 && !self.tree.is_empty() {
+                taffy.restore_released_slots(
+                    self.tree.slot_cap(),
+                    self.tree
+                        .walk_nodes()
+                        .map(|(slot, n)| (slot as u32, n.id.0, n.geom_flags.is_exiting())),
+                );
+            }
+            return taffy;
         }
         let cap = self.tree.slot_cap().max(32);
         match self.spare_layout.take() {

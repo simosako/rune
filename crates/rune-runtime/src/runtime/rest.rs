@@ -701,3 +701,52 @@ fn remap_image_uvs_slice(
     }
     changed
 }
+
+#[cfg(test)]
+mod release_hidden_rehydrate_tests {
+    use crate::Env;
+    use crate::el::{col, el};
+    use crate::runtime::Runtime;
+
+    #[test]
+    fn release_hidden_rehydrates_sparse_slots_and_retires_removed_nodes_on_recommit() {
+        let mut rt = Runtime::new(
+            vec!["a", "b", "c", "d", "e"],
+            |items: &Vec<&'static str>, _: &mut crate::Cx<Vec<&'static str>>| {
+                let mut root = col().key("root").size(200.0, 200.0);
+                for &k in items {
+                    root = root.child(el().key(k).size(100.0, 20.0));
+                }
+                root
+            },
+            (200.0, 200.0),
+            Env::new(true, 1.0),
+        );
+
+        // Frame 1: mount a..e.
+        rt.frame(0.0);
+        // Frame 2: remove middle items "b" and "c" so live tree slots have interior holes.
+        rt.update(|items, _| *items = vec!["a", "d", "e"]);
+        rt.frame(0.016);
+        assert!(rt.core().tree.index_of_path("root/d").is_some());
+        assert!(rt.core().tree.index_of_path("root/e").is_some());
+
+        // Simulate window-closed GPU release (`App::release_gpu_when_closed`): drops LayoutEngine
+        // while keeping `TreeState` identities and sparse slots intact.
+        rt.core_mut().release_hidden();
+        assert_eq!(rt.core().commit.layout.slot_len(), 0);
+
+        // Next commit (hidden wake or reopen) also removes "d" and adds "f": must rehydrate prior
+        // slots without hitting `old_slot == me` panic, and must retire removed "d" cleanly.
+        rt.update(|items, tx| {
+            *items = vec!["a", "e", "f"];
+            tx.instant();
+        });
+        rt.frame(0.0);
+
+        assert!(rt.core().tree.index_of_path("root/a").is_some());
+        assert!(rt.core().tree.index_of_path("root/d").is_none());
+        assert!(rt.core().tree.index_of_path("root/e").is_some());
+        assert!(rt.core().tree.index_of_path("root/f").is_some());
+    }
+}

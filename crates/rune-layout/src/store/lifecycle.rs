@@ -37,6 +37,75 @@ impl LayoutStore {
         self.key_get(key).map(SlotId)
     }
 
+    /// Rehydrates an empty [`LayoutStore`] (such as after `RuntimeCore::release_hidden`) with
+    /// existing tree slots at their exact prior `SlotId` indices and key bindings so the next
+    /// committing flatten preserves `NodeSlot == SlotId.0` and retires unvisited slots cleanly.
+    #[cold]
+    #[inline(never)]
+    #[doc(hidden)]
+    pub fn restore_released_slots(
+        &mut self,
+        slot_len: usize,
+        alive: impl IntoIterator<Item = (u32, u64, bool)>,
+    ) {
+        debug_assert_eq!(self.phase, CommitPhase::BetweenCommits);
+        debug_assert!(self.meta.is_empty());
+        if slot_len == 0 || self.phase != CommitPhase::BetweenCommits || !self.meta.is_empty() {
+            return;
+        }
+        let default_meta = SlotMeta {
+            child_start: 0,
+            len_and_flags: MUTATED_BIT | DEFAULT_STYLE_FLAGS,
+        };
+        self.meta = vec![default_meta; slot_len];
+        self.styles = vec![LayoutStyle::default(); slot_len];
+        self.caches = vec![CompactCache::new(); slot_len];
+        self.boxes = vec![BoxLayout::ZERO; slot_len];
+        self.leaf_hashes = vec![0; slot_len];
+        self.cache_overflow = vec![NO_OVERFLOW; slot_len];
+        self.born_commit = vec![0; slot_len];
+        self.slot_state = vec![STATE_UNMOUNTED; slot_len];
+        self.mounted_bits = vec![0u64; slot_len.div_ceil(64)];
+        self.slot_keys = vec![0; slot_len];
+        self.parents = vec![UNMOUNTED; slot_len];
+        self.custom_node_idx.clear();
+        self.zero_key_slot = None;
+        self.exiting_count = 0;
+        self.mutated_slots.clear();
+
+        for (s, key, is_exiting) in alive {
+            let idx = s as usize;
+            if idx >= slot_len {
+                continue;
+            }
+            debug_assert!(is_valid_node_idx(s));
+            self.slot_keys[idx] = key;
+            self.key_insert(key, s);
+            if key == 0 {
+                self.zero_key_slot = Some(s);
+            }
+            if is_exiting {
+                self.slot_state[idx] = STATE_EXITING;
+                self.exiting_count += 1;
+            } else {
+                self.slot_state[idx] = STATE_MOUNTED;
+                self.mounted_bits[idx >> 6] |= 1u64 << (idx & 63);
+                self.mutated_slots.push(s);
+            }
+        }
+
+        self.free.clear();
+        for idx in (0..slot_len).rev() {
+            if self.slot_state[idx] == STATE_UNMOUNTED {
+                self.free.push(idx as u32);
+            }
+        }
+        self.committed_free_len = self.free.len();
+        self.reclaim_floor = None;
+        self.boxes_clean_since_apply = false;
+        self.debug_assert_soa_len();
+    }
+
     /// Returns the existing [`SlotId`] bound to `key`, or allocates a fresh slot (popping from the
     /// free list before growing the parallel SoA arrays) and registers `key` on it.
     ///
